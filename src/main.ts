@@ -1,7 +1,10 @@
 /** Command line logic: `tern-ts` (interactive) or `tern-ts -p "task"` (headless). */
 
+import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { LogEvents, guarded, tee, writeSummary } from "./bench.js";
 import { settingsFromEnv, type Settings } from "./config.js";
+import { BridgeExec } from "./exec.js";
 import { LineReader, Repl, makeApprover } from "./repl.js";
 import { buildAgent, spendLog } from "./session.js";
 import { killBackground } from "./tools/shell.js";
@@ -56,6 +59,15 @@ export function parse(argv: string[]) {
       resume: { type: "string" },
       spend: { type: "boolean" },
       help: { type: "boolean", short: "h" },
+      // benchmark mode, used by the Harbor adapter (tern/bench/harbor_ts_agent.py in the Python repo)
+      "task-file": { type: "string" },
+      "exec-url": { type: "string" },
+      "state-dir": { type: "string" },
+      "instructions-file": { type: "string" },
+      bench: { type: "boolean" },
+      transcript: { type: "string" },
+      summary: { type: "string" },
+      log: { type: "string" },
     },
   }).values;
 }
@@ -81,7 +93,7 @@ export function settingsFrom(o: Opts): Settings {
   s.maxCost = num(o["max-cost"], "max-cost");
   s.timeLimit = num(o["time-limit"], "time-limit");
   s.autoApprove = !!o.yes;
-  s.finishGate = o.print !== undefined && !o["no-finish-gate"];
+  s.finishGate = (o.print !== undefined || o["task-file"] !== undefined) && !o["no-finish-gate"];
   s.subagents ||= !!o.subagents;
   s.rlm ||= !!o.rlm;
   s.reviewGate ||= !!o.review;
@@ -91,16 +103,27 @@ export function settingsFrom(o: Opts): Settings {
 async function headless(settings: Settings, o: Opts): Promise<number> {
   // headless never asks: without --yes, every edit and command is declined
   const approver: Approver = async () => !!o.yes;
-  const agent = await buildAgent(settings, { cwd: o.cwd, events: new PlainEvents(), approver });
+  const task = o["task-file"] !== undefined ? readFileSync(o["task-file"], "utf8") : o.print!;
+  const exec = o["exec-url"] ? new BridgeExec(o["exec-url"], process.env.TERN_EXEC_TOKEN ?? "") : undefined;
+  const events = o.log ? tee(new PlainEvents(), new LogEvents(o.log)) : new PlainEvents();
+  const agent = await buildAgent(settings, {
+    cwd: o.cwd, exec, stateDir: o["state-dir"], events, approver,
+    extraInstructions: o["instructions-file"] ? readFileSync(o["instructions-file"], "utf8") : null,
+    toolWrapper: o.bench ? guarded : undefined,
+  });
   agent.maxTurns = num(o["max-turns"], "max-turns");
   const controller = new AbortController();
-  const onInt = () => controller.abort();
-  process.on("SIGINT", onInt);
-  let result;
+  const stop = () => controller.abort();
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  let result = null;
   try {
-    result = await agent.run(o.print!, controller.signal);
+    result = await agent.run(task, controller.signal);
   } finally {
-    process.off("SIGINT", onInt);
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+    if (o.transcript) writeFileSync(o.transcript, JSON.stringify(agent.transcript, null, 1));
+    if (o.summary) writeSummary(o.summary, agent, result);
     await killBackground(agent.ctx);
   }
   if (agent.reviewOutcome) process.stderr.write(`\n[review] ${agent.reviewOutcome}\n`);
@@ -139,5 +162,5 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     return 2;
   }
   if (!settings.apiKey) { process.stderr.write("error: OPENROUTER_API_KEY is not set\n"); return 1; }
-  return o.print !== undefined ? headless(settings, o) : interactive(settings, o);
+  return o.print !== undefined || o["task-file"] !== undefined ? headless(settings, o) : interactive(settings, o);
 }

@@ -25,12 +25,14 @@ export interface BuildOptions {
   events?: Events;
   approver?: Approver;
   tools?: Tool[];
+  extraInstructions?: string | null; // e.g. benchmark mode and the task's skills
+  toolWrapper?: (t: Tool) => Tool; // applied to every tool, including the ones added here
 }
 
 export async function buildAgent(settings: Settings, o: BuildOptions = {}): Promise<Agent> {
   const cwd = o.cwd || process.cwd();
   const ctx = new ToolContext(o.exec ?? new LocalExec(cwd), cwd, o.stateDir ?? mkdtempSync(join(tmpdir(), "tern-")));
-  const extra: string[] = [];
+  const extra: string[] = o.extraInstructions ? [o.extraInstructions] : [];
   if (settings.subagents) extra.push(SUBAGENT_RULES);
   if (settings.rlm) extra.push(RLM_RULES);
   const systemPrompt = buildSystemPrompt(await gatherEnvironment(ctx), await readProjectNotes(ctx), extra.join("\n\n") || null);
@@ -48,5 +50,6 @@ export async function buildAgent(settings: Settings, o: BuildOptions = {}): Prom
   if (settings.subagents) agent.addTool(makeTaskTool(agent));
   if (settings.rlm) agent.addTool(makeRlmTool(agent));
   if (settings.reviewGate) agent.reviewer = reviewGate;
+  if (o.toolWrapper) agent.replaceTools(agent.tools.map(o.toolWrapper));
   return agent;
 }

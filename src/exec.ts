@@ -65,6 +65,27 @@ export class DockerExec implements Exec {
   }
 }
 
+/**
+ * Sends each command to an exec bridge over HTTP (benchmark mode). The Python Harbor adapter runs
+ * the bridge and executes the command inside the task container, so tern-ts needs no Docker access
+ * and the API key never enters the container.
+ */
+export class BridgeExec implements Exec {
+  constructor(public url: string, public token: string) {}
+
+  async run(command: string, timeout: number, signal?: AbortSignal): Promise<ExecResult> {
+    const resp = await fetch(this.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.token}` },
+      body: JSON.stringify({ command, timeout }),
+      signal,
+    });
+    if (!resp.ok) throw new Error(`exec bridge: HTTP ${resp.status} ${await resp.text()}`);
+    const r = await resp.json();
+    return { output: String(r.output ?? ""), exitCode: Number(r.exit_code ?? -1), timedOut: !!r.timed_out };
+  }
+}
+
 /** Quote one argument for a POSIX shell. */
 export function shq(s: string): string {
   if (s !== "" && /^[A-Za-z0-9_\-.,/:=@%+]+$/.test(s)) return s;
