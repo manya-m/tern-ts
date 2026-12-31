@@ -16,7 +16,46 @@ export interface Out {
 export function colors(out: Out) {
   const on = !!out.isTTY && !process.env.NO_COLOR;
   const c = (code: string) => (s: string) => (on ? `\x1b[${code}m${s}\x1b[0m` : s);
-  return { bold: c("1"), dim: c("2"), red: c("31"), green: c("32"), yellow: c("33"), magenta: c("35"), cyan: c("36") };
+  return { on, bold: c("1"), dim: c("2"), red: c("31"), green: c("32"), yellow: c("33"), blue: c("34"), magenta: c("35"), cyan: c("36") };
+}
+
+type Colour = "cyan" | "blue" | "green" | "magenta";
+const KIND_COLOUR: Record<string, Colour> = { bash: "cyan", read_file: "blue", write_file: "green", edit_file: "green",
+  view_image: "magenta", task: "magenta", rlm_query: "magenta" };
+const BAR = "  │ "; // gutter for the details under a tool call
+const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/** The welcome box shown when the interactive mode starts. */
+export function welcome(out: Out, model: string, provider: string, cwd: string, extras: string[]): string {
+  const c = colors(out);
+  const home = process.env.HOME ?? "";
+  const where = home && cwd.startsWith(home) ? "~" + cwd.slice(home.length) : cwd;
+  const rows: [string, string][] = [[`✦ tern-ts  ${model} via ${provider || "auto"}`,
+    `${c.bold(c.cyan("✦ tern-ts"))}  ${c.bold(model)}${c.dim(` via ${provider || "auto"}`)}`], [`  ${where}`, c.dim(`  ${where}`)]];
+  if (extras.length) rows.push([`  on: ${extras.join(" · ")}`, c.magenta(`  on: ${extras.join(" · ")}`)]);
+  rows.push(["  /help for commands · Ctrl-C stops a turn", c.dim("  /help for commands · Ctrl-C stops a turn")]);
+  const width = Math.max(...rows.map(([plain]) => [...plain].length));
+  const edge = (s: string) => c.cyan(s);
+  return [edge(`╭${"─".repeat(width + 2)}╮`),
+    ...rows.map(([plain, styled]) => `${edge("│")} ${styled}${" ".repeat(width - [...plain].length)} ${edge("│")}`),
+    edge(`╰${"─".repeat(width + 2)}╯`)].join("\n") + "\n";
+}
+
+/**
+ * Light markdown for one line of model text: headings, bullets, **bold** and `code`. The markers
+ * are always removed; styling is added only on a colour terminal.
+ */
+export function markdownLine(line: string, out: Out, inFence: boolean): string {
+  const c = colors(out);
+  if (inFence) return c.cyan(line);
+  const inline = (s: string) => s
+    .replace(/\*\*([^*]+)\*\*/g, (_m, t) => c.bold(t))
+    .replace(/`([^`]+)`/g, (_m, t) => c.cyan(t));
+  const h = line.match(/^#{1,6}\s+(.*)$/);
+  if (h) return c.bold(c.cyan(inline(h[1])));
+  const b = line.match(/^(\s*)[-*]\s+(.*)$/);
+  if (b) return `${b[1]}  • ${inline(b[2])}`;
+  return inline(line);
 }
 
 /** Line diff (LCS) rendered as a unified diff with `context` lines around each change. */
@@ -51,13 +90,14 @@ export function diffLines(oldText: string, newText: string, path: string, contex
   return out;
 }
 
+/** The diff under an edit, in a gutter; file headers are left out (the headline names the file). */
 export function renderDiff(lines: string[], out: Out): string {
   const c = colors(out);
-  const shown = lines.slice(0, MAX_DIFF_LINES).map((l) =>
-    l.startsWith("+++") || l.startsWith("---") ? c.bold(l)
-      : l.startsWith("@@") ? c.cyan(l) : l.startsWith("+") ? c.green(l) : l.startsWith("-") ? c.red(l) : c.dim(l));
-  if (lines.length > shown.length) shown.push(c.dim(`… ${lines.length - shown.length} more diff lines`));
-  return shown.join("\n") + "\n";
+  const body = lines.filter((l) => !l.startsWith("+++") && !l.startsWith("---"));
+  const shown = body.slice(0, MAX_DIFF_LINES).map((l) => c.dim(BAR) +
+    (l.startsWith("@@") ? c.dim(c.cyan(l)) : l.startsWith("+") ? c.green(l) : l.startsWith("-") ? c.red(l) : c.dim(l)));
+  if (body.length > shown.length) shown.push(c.dim(`${BAR}… ${body.length - shown.length} more diff lines`));
+  return shown.length ? shown.join("\n") + "\n" : "";
 }
 
 export function usageLine(u: Usage): string {
@@ -65,10 +105,10 @@ export function usageLine(u: Usage): string {
     `${Math.round(u.cacheHitRate * 100)}%) · ${u.completionTokens.toLocaleString("en-US")} out · $${u.cost.toFixed(4)} · ${u.calls} calls`;
 }
 
-export function footer(u: Usage, turn?: Usage): string {
-  return (turn ? `this turn $${turn.cost.toFixed(4)} · ` : "") +
+export function footer(u: Usage, turn?: Usage, seconds?: number): string {
+  return "── " + (turn ? `this turn $${turn.cost.toFixed(4)} · ` : "") + (seconds !== undefined ? `${Math.round(seconds)}s · ` : "") +
     `session ${u.promptTokens.toLocaleString("en-US")} in (${Math.round(u.cacheHitRate * 100)}% cached) · ` +
-    `${u.completionTokens.toLocaleString("en-US")} out · $${u.cost.toFixed(4)}`;
+    `${u.completionTokens.toLocaleString("en-US")} out · $${u.cost.toFixed(4)} ──`;
 }
 
 function oneLine(s: string, n: number): string {
@@ -80,54 +120,88 @@ function isFailure(result: string): boolean {
   return result.startsWith("Error:") || result.startsWith("Not approved") || result.slice(-200).includes("[exit code ");
 }
 
-/** Interactive display: plain words first, raw command dimmed, warnings, diffs for edits. */
+/**
+ * Interactive display: a spinner while the model thinks, model text with light markdown (one line
+ * at a time), plain words first for each tool call with a colour per kind, details in a gutter,
+ * red ✗ for failures.
+ */
 export class TerminalEvents implements Events {
-  private midText = false;
-  private thinking = false;
+  private line = ""; // model text not yet ended by a newline
+  private inFence = false;
+  private spin: ReturnType<typeof setInterval> | null = null;
 
   constructor(public out: Out = process.stdout) {}
 
   private c() { return colors(this.out); }
 
+  private stopSpinner(): void {
+    if (this.spin) {
+      clearInterval(this.spin);
+      this.spin = null;
+      this.out.write("\r\x1b[K");
+    }
+  }
+
+  private writeLine(line: string): void {
+    if (/^\s*```/.test(line)) { this.inFence = !this.inFence; return; }
+    this.out.write(markdownLine(line, this.out, this.inFence) + "\n");
+  }
+
   private endStream(): void {
-    if (this.thinking) { this.out.write(this.out.isTTY ? "\r\x1b[K" : "\n"); this.thinking = false; }
-    if (this.midText) { this.out.write("\n"); this.midText = false; }
+    this.stopSpinner();
+    if (this.line) { this.writeLine(this.line); this.line = ""; }
+    this.inFence = false;
+  }
+
+  callStart(): void {
+    this.endStream();
+    if (!this.out.isTTY) return;
+    const start = Date.now();
+    let i = 0;
+    const draw = () => this.out.write(`\r\x1b[K${this.c().cyan(SPINNER[i++ % SPINNER.length])} ${this.c().dim(`thinking… ${Math.floor((Date.now() - start) / 1000)}s`)}`);
+    draw();
+    this.spin = setInterval(draw, 100);
+    this.spin.unref?.();
   }
 
   text(chunk: string): void {
-    if (this.thinking) { this.out.write(this.out.isTTY ? "\r\x1b[K" : "\n"); this.thinking = false; }
-    this.out.write(chunk);
-    this.midText = !chunk.endsWith("\n");
+    this.stopSpinner();
+    this.line += chunk;
+    let nl: number;
+    while ((nl = this.line.indexOf("\n")) >= 0) {
+      this.writeLine(this.line.slice(0, nl));
+      this.line = this.line.slice(nl + 1);
+    }
   }
 
   reasoning(): void {
-    if (!this.thinking && !this.midText) { this.out.write(this.c().dim("thinking…")); this.thinking = true; }
+    /* the spinner already says it is thinking */
   }
 
   toolStart(call: ToolCall, args: Args | null): void {
     this.endStream();
     const c = this.c();
+    const dot = c[KIND_COLOUR[call.name] ?? "cyan"]("●");
     if (args === null) {
-      this.out.write(`${c.cyan("●")} ${c.bold(call.name)} ${oneLine(call.arguments, 100)}\n`);
+      this.out.write(`${dot} ${c.bold(call.name)} ${oneLine(call.arguments, 100)}\n`);
       return;
     }
-    this.out.write(`${c.cyan("●")} ${c.bold(headline(call.name, args))}\n`);
+    this.out.write(`${dot} ${c.bold(headline(call.name, args))}\n`);
     if (call.name === "bash" && args.command) {
-      this.out.write(c.dim(`    $ ${oneLine(String(args.command), 300)}`) + "\n");
-      for (const w of risks(String(args.command))) this.out.write(c.yellow(`    ⚠ ${w}`) + "\n");
+      this.out.write(c.dim(`${BAR}$ ${oneLine(String(args.command), 300)}`) + "\n");
+      for (const w of risks(String(args.command))) this.out.write(c.bold(c.yellow(`  ⚠ ${w}`)) + "\n");
     } else if (call.name === "edit_file" && "old_string" in args && "new_string" in args) {
       this.out.write(renderDiff(diffLines(String(args.old_string), String(args.new_string), String(args.path ?? "")), this.out));
     } else if (call.name === "write_file" && "content" in args) {
-      const lines = String(args.content).split("\n").map((l) => "+" + l);
-      this.out.write(renderDiff([`+++ b/${args.path ?? ""}`, ...lines], this.out));
+      this.out.write(renderDiff(String(args.content).split("\n").map((l) => "+" + l), this.out));
     }
   }
 
-  toolEnd(call: ToolCall, result: string): void {
+  toolEnd(_call: ToolCall, result: string): void {
     const lines = result.trim().split("\n");
     const more = lines.length > 1 ? `  (+${lines.length - 1} lines)` : "";
-    const text = `  ⎿ ${lines[0].slice(0, 160)}${more}`;
-    this.out.write((isFailure(result) ? this.c().red(text) : this.c().dim(text)) + "\n");
+    const c = this.c();
+    this.out.write((isFailure(result) ? c.red(`  ✗ ${lines[0].slice(0, 160)}${more}`) : c.dim(`  ⎿ ${lines[0].slice(0, 160)}${more}`)) + "\n");
   }
 
   turnEnd(_c: Completion, _total: Usage): void {

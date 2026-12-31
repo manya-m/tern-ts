@@ -6,7 +6,7 @@ import type { Agent, Approver } from "./agent.js";
 import { approvalKind, question } from "./approval.js";
 import { listSessions, loadSession, Session } from "./sessions.js";
 import { spendLog } from "./session.js";
-import { colors, footer, type Out } from "./ui.js";
+import { colors, footer, welcome, type Out } from "./ui.js";
 
 export const HELP = `Commands:
   /plan [task]      toggle plan mode (read-only: investigate and propose a plan);
@@ -77,7 +77,8 @@ export function makeApprover(reader: LineReader, out: Out, auto: boolean): Appro
   return async (tool) => {
     const kind = approvalKind(tool.name); // one "a" covers both edit tools
     if (auto || always.has(kind)) return true;
-    const answer = ((await reader.ask(`  ${colors(out).yellow(question(tool.name))} › `)) ?? "").trim().toLowerCase();
+    const c = colors(out);
+    const answer = ((await reader.ask(`  ${c.bold(c.yellow("?"))} ${c.yellow(question(tool.name))} ${c.bold(c.yellow("›"))} `)) ?? "").trim().toLowerCase();
     if (answer === "a" || answer === "always") { always.add(kind); return true; }
     return answer === "y" || answer === "yes";
   };
@@ -191,6 +192,7 @@ export class Repl {
 
   async send(line: string): Promise<void> {
     const before = this.agent.usage.clone();
+    const started = Date.now();
     this.current = new AbortController();
     try {
       const r = await this.agent.run(line, this.current.signal);
@@ -199,16 +201,18 @@ export class Repl {
     } finally {
       this.current = null;
     }
-    this.print(colors(this.out).dim(footer(this.agent.usage, this.agent.usage.minus(before))));
+    this.print(colors(this.out).dim(footer(this.agent.usage, this.agent.usage.minus(before), (Date.now() - started) / 1000)));
     this.session.save(this.agent.messages, this.agent.usage, this.agent.settings.model);
   }
 
   async loop(): Promise<void> {
     const c = colors(this.out);
     const s = this.agent.settings;
-    this.print(`${c.bold("tern-ts")} · ${s.model} via ${s.provider || "auto"} · ${this.agent.ctx.cwd}\n${c.dim("/help for commands")}`);
+    const extras = ([[s.subagents, "sub-agents"], [s.rlm, "RLM"], [s.reviewGate, "reviewer"], [s.autoApprove, "auto-approve"]] as const)
+      .filter(([on]) => on).map(([, name]) => name);
+    this.out.write(welcome(this.out, s.model, s.provider, this.agent.ctx.cwd, extras));
     while (this.running) {
-      const prompt = this.agent.planMode ? `\n${c.magenta("plan")} ${c.bold(c.cyan("›"))} ` : `\n${c.bold(c.cyan("›"))} `;
+      const prompt = this.agent.planMode ? `\n${c.bold(c.magenta("plan ❯"))} ` : `\n${c.bold(c.cyan("❯"))} `;
       const raw = await this.reader.ask(prompt);
       if (raw === null) break;
       const line = raw.trim();

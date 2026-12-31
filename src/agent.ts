@@ -43,6 +43,7 @@ export function promptChars(messages: Message[]): number {
 
 /** Hooks for showing progress. Every method is optional. */
 export interface Events {
+  callStart?(): void; // a model call is about to be sent (the UI shows a spinner)
   text?(chunk: string): void;
   reasoning?(chunk: string): void;
   toolStart?(call: ToolCall, args: Args | null): void;
@@ -332,6 +333,7 @@ export class Agent {
   }
 
   private async callModel(remaining: number | null, signal?: AbortSignal): Promise<Completion> {
+    this.events.callStart?.();
     const signals: AbortSignal[] = [];
     if (signal) signals.push(signal);
     let timer: AbortSignal | undefined;

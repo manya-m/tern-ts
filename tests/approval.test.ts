@@ -2,7 +2,45 @@ import { describe, expect, it } from "vitest";
 import { headline, question, risks } from "../src/approval.js";
 import { LineReader, makeApprover } from "../src/repl.js";
 import { defaultTools } from "../src/tools/index.js";
-import { TerminalEvents, PlainEvents, diffLines, footer } from "../src/ui.js";
+import { TerminalEvents, PlainEvents, diffLines, footer, markdownLine, welcome } from "../src/ui.js";
+
+describe("the look", () => {
+  it("draws a welcome box with aligned edges", () => {
+    const lines = welcome(new Recorder(), "some/model", "prov", "/work/dir", ["RLM"]).trimEnd().split("\n");
+    expect(lines[0].startsWith("╭")).toBe(true);
+    expect(lines.at(-1)!.startsWith("╰")).toBe(true);
+    expect(new Set(lines.map((l) => [...l].length)).size).toBe(1); // every row the same width
+    expect(lines.join("\n")).toContain("✦ tern-ts  some/model via prov");
+    expect(lines.join("\n")).toContain("on: RLM");
+  });
+
+  it("renders light markdown, removing the markers without colour", () => {
+    const out = new Recorder();
+    expect(markdownLine("## Plan", out, false)).toBe("Plan");
+    expect(markdownLine("- fix **word_count** in `textstats.py`", out, false)).toBe("  • fix word_count in textstats.py");
+    expect(markdownLine("**x** = `y`", { write: () => true, isTTY: true }, false)).toBe("\x1b[1mx\x1b[0m = \x1b[36my\x1b[0m");
+  });
+
+  it("streams model text line by line and hides code fences", () => {
+    const out = new Recorder();
+    const ev = new TerminalEvents(out);
+    ev.text("Fixed **two** bu");
+    ev.text("gs:\n```\ncode here\n```\n- done");
+    ev.turnEnd({} as any, new Usage());
+    expect(out.text).toBe("Fixed two bugs:\ncode here\n  • done\n");
+  });
+
+  it("marks failed results with ✗ and shows time in the footer", () => {
+    const out = new Recorder();
+    const ev = new TerminalEvents(out);
+    ev.toolEnd({ id: "c", name: "bash", arguments: "{}" }, "boom\n[exit code 1]");
+    ev.toolEnd({ id: "c", name: "bash", arguments: "{}" }, "fine");
+    expect(out.text).toBe("  ✗ boom  (+1 lines)\n  ⎿ fine\n");
+    const f = footer(new Usage(1000, 900, 50, 0.0123, 3), new Usage(100, 90, 5, 0.001, 1), 12.4);
+    expect(f.startsWith("── this turn $0.0010 · 12s · session")).toBe(true);
+    expect(f.endsWith("──")).toBe(true);
+  });
+});
 import { Usage } from "../src/budget.js";
 import { Recorder, input } from "./recorder.js";
 
@@ -40,7 +78,7 @@ describe("readable approvals", () => {
   it("shows the description, then the command and warnings", () => {
     const out = new Recorder();
     new TerminalEvents(out).toolStart({ id: "c1", name: "bash", arguments: "{}" }, { command: "rm -rf build", description: "Delete the old build" });
-    expect(out.text.split("\n").slice(0, 3)).toEqual(["● Delete the old build", "    $ rm -rf build", "    ⚠ deletes files"]);
+    expect(out.text.split("\n").slice(0, 3)).toEqual(["● Delete the old build", "  │ $ rm -rf build", "  ⚠ deletes files"]);
   });
 
   it("leads file edits with plain words and a diff", () => {
