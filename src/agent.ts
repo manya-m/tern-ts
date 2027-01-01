@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { Budget, BudgetExceeded, Usage, estimateCallCost } from "./budget.js";
 import { priceOf, type Settings } from "./config.js";
-import { SUMMARY_REQUEST, compacted, recentStart, trimToolOutput } from "./context.js";
+import { KEEP_RECENT_CHARS, KEEP_RECENT_CHARS_MANUAL, SUMMARY_REQUEST, compacted, recentStart, trimToolOutput } from "./context.js";
 import { shq } from "./exec.js";
 import { Completion, LLMClient, LLMError, type Message, type ToolCall } from "./llm.js";
 import { FINISH_GATE, LoopDetector, WRAP_UP_AT, wrapUpNote } from "./nudges.js";
@@ -281,7 +281,7 @@ export class Agent {
 
   /** Summarise old history now (the /compact command). Returns false if there was nothing to do. */
   compact(): Promise<boolean> {
-    return this.compactNow();
+    return this.compactNow(KEEP_RECENT_CHARS_MANUAL);
   }
 
   /** Restore files changed by the last turn's edit tools and drop that turn from the history. */
@@ -318,8 +318,8 @@ export class Agent {
    * appended to the current history and sent with the same tools, so the whole prefix is a
    * cache hit; tool calls are disabled.
    */
-  private async compactNow(): Promise<boolean> {
-    const start = recentStart(this.messages, this.nHead);
+  private async compactNow(keepChars = KEEP_RECENT_CHARS): Promise<boolean> {
+    const start = recentStart(this.messages, this.nHead, keepChars);
     if (start <= this.nHead || start >= this.messages.length) return false;
     const request = { role: "user", content: SUMMARY_REQUEST };
     this.budget.check(this.estimateNextCall());

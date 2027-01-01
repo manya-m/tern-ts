@@ -18,7 +18,13 @@ describe("the look", () => {
     const out = new Recorder();
     expect(markdownLine("## Plan", out, false)).toBe("Plan");
     expect(markdownLine("- fix **word_count** in `textstats.py`", out, false)).toBe("  • fix word_count in textstats.py");
-    expect(markdownLine("**x** = `y`", { write: () => true, isTTY: true }, false)).toBe("\x1b[1mx\x1b[0m = \x1b[36my\x1b[0m");
+    const saved = process.env.NO_COLOR;
+    delete process.env.NO_COLOR;
+    try {
+      expect(markdownLine("**x** = `y`", { write: () => true, isTTY: true }, false)).toBe("\x1b[1mx\x1b[0m = \x1b[36my\x1b[0m");
+    } finally {
+      if (saved !== undefined) process.env.NO_COLOR = saved;
+    }
   });
 
   it("streams model text line by line and hides code fences", () => {
