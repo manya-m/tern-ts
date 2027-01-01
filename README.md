@@ -16,10 +16,12 @@ on Terminal-Bench, so the two behave the same way: same prompts, tools, limits a
 
 *Recorded with [vhs](https://github.com/charmbracelet/vhs) from `demo/demo.tape`: one real run, $0.0005.*
 
-> **Benchmark status:** tern-ts has not been run on Terminal-Bench. The published numbers
-> (6/30 for $4.50, self-reported, 30-task subset of Terminal-Bench 4.1) belong to the Python
-> tern. This port uses the same design and prompts, but a port is a new program, so those numbers
-> are not claimed for it.
+> **Benchmark (self-reported, 30-task subset of Terminal-Bench 4.1):** tern-ts passed **6/30**
+> for **$6.31** (DeepSeek V4.1 Flash via StepFun, $0.50 cap per task). The Python tern scored
+> 6/30 for $4.50 on the same 30 tasks. Ten tasks were re-run because their first attempt never
+> got a fair try (eight during an internet outage, two from a tern-ts crash since fixed); the
+> first attempts are kept in the Python repo under `bench/results/final-ts/first-attempt/`. Two
+> re-run trials were still cut short (killed from outside, cause not found) and count as fails.
 
 ## Quick start
 
@@ -78,8 +80,9 @@ lines.
 
 ## Differences from the Python tern
 
-- No benchmark tooling: the Harbor adapter, benchmark runner and report generator stay in the
-  Python repo (Harbor only loads Python agents).
+- Benchmark tooling stays in the Python repo (Harbor only loads Python agents): its adapter
+  `tern/bench/harbor_ts_agent.py` runs tern-ts and executes its commands in the task container
+  through a small local HTTP bridge (`--exec-url`, `--bench`).
 - No separate vision-model option; the main model looks at images itself (as in every Python run).
 - Sessions are saved under `~/.tern/sessions-ts`, so the two never resume each other's sessions.
   The spend log `~/.tern/spend.jsonl` is shared on purpose, so one total budget covers both.
